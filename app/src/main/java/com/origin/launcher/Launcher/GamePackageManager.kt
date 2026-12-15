@@ -270,6 +270,23 @@ class GamePackageManager private constructor(private val context: Context, priva
     fun loadLibrary(name: String): Boolean {
         val libFile = File(nativeLibDir, if (name.startsWith("lib")) name else "lib$name.so")
         val libName = libFile.name
+
+        if (libName == "libc++_shared.so") {
+            val launcherRuntime = File(context.applicationInfo.nativeLibraryDir, libName)
+            if (launcherRuntime.isFile && launcherRuntime.length() > 0) {
+                return try {
+                    System.load(launcherRuntime.absolutePath)
+                    Log.i(TAG, "Loaded launcher C++ runtime: ${launcherRuntime.absolutePath}")
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to load launcher C++ runtime: ${e.message}", e)
+                    false
+                }
+            }
+            Log.e(TAG, "Launcher libc++_shared.so is missing")
+            return false
+        }
+
         return if (systemLoadedLibs.contains(libName)) {
             try {
                 System.loadLibrary(name.removePrefix("lib").removeSuffix(".so"))
