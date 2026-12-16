@@ -69,66 +69,75 @@ namespace elf_util {
 
     static std::vector<RuntimeModule> *modules;
 
+    static bool isElfFile(const char *path) {
+        if (!path || path[0] != '/') return false;
+
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+
+        ElfW(Ehdr) header{};
+        ssize_t n = pread(fd, &header, sizeof(header), 0);
+        close(fd);
+
+        return n == sizeof(header) &&
+               memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 &&
+               header.e_ident[EI_CLASS] ==
+#if __LP64__
+               ELFCLASS64
+#else
+               ELFCLASS32
+#endif
+               ;
+    }
+
     static std::vector<RuntimeModule> &getProcessMapWithProcMaps() {
-        if (modules == nullptr) {
+        if (modules == nullptr)
             modules = new std::vector<RuntimeModule>();
-        }
-        FILE *fp = fopen("/proc/self/maps", "r");
-        if (fp == nullptr)
+        else if (!modules->empty())
             return *modules;
 
-        while (!feof(fp)) {
-            char line_buffer[LINE_MAX + 1];
-            fgets(line_buffer, LINE_MAX, fp);
+        FILE *fp = fopen("/proc/self/maps", "r");
+        if (!fp) return *modules;
 
-            if (strlen(line_buffer) == LINE_MAX && line_buffer[LINE_MAX] != '\n') {
-                int c;
-                do {
-                    c = getc(fp);
-                } while ((c != EOF) && (c != '\n'));
-                if (c == EOF)
-                    break;
-            }
+        char line_buffer[LINE_MAX + 1];
 
-            addr_t region_start, region_end;
-            addr_t region_offset;
+        while (fgets(line_buffer, sizeof(line_buffer), fp)) {
+            addr_t region_start = 0, region_end = 0, region_offset = 0;
             char permissions[5] = {'\0'};
-            uint8_t dev_major = 0;
-            uint8_t dev_minor = 0;
-            long inode = 0;
+            unsigned int dev_major = 0, dev_minor = 0;
+            unsigned long inode = 0;
             int path_index = 0;
 
             if (sscanf(line_buffer,
                        "%" PRIxPTR "-%" PRIxPTR " %4c "
-                       "%" PRIxPTR " %hhx:%hhx %ld %n",
-                       &region_start, &region_end, permissions, &region_offset, &dev_major,
-                       &dev_minor, &inode,
-                       &path_index) < 7) {
-                printf("/proc/self/maps parse failed!");
-                fclose(fp);
-                return *modules;
-            }
+                       "%" PRIxPTR " %x:%x %lu %n",
+                       &region_start, &region_end, permissions,
+                       &region_offset, &dev_major, &dev_minor,
+                       &inode, &path_index) < 7)
+                continue;
 
-            if (strcmp(permissions, "r--p") != 0 && strcmp(permissions, "r-xp") != 0)
+            if (region_start >= region_end || region_offset != 0 ||
+                (strcmp(permissions, "r--p") != 0 &&
+                 strcmp(permissions, "r-xp") != 0))
                 continue;
-            ElfW(Ehdr) *header = (ElfW(Ehdr) *) region_start;
-            if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0) {
-                continue;
-            }
 
             char *path_buffer = line_buffer + path_index;
-            if (*path_buffer == 0 || *path_buffer == '\n' || *path_buffer == '[')
+            while (*path_buffer == ' ' || *path_buffer == '\t')
+                ++path_buffer;
+
+            size_t len = strcspn(path_buffer, "\r\n");
+            if (len == 0 || len >= 1024 || path_buffer[0] == '[')
                 continue;
-            RuntimeModule module;
 
-            if (path_buffer[strlen(path_buffer) - 1] == '\n') {
-                path_buffer[strlen(path_buffer) - 1] = 0;
-            }
+            path_buffer[len] = '\0';
+
+            if (!isElfFile(path_buffer))
+                continue;
+
+            RuntimeModule module{};
             strncpy(module.path, path_buffer, sizeof(module.path) - 1);
-            module.load_address = (void *) region_start;
+            module.load_address = reinterpret_cast<void *>(region_start);
             modules->push_back(module);
-
-            printf("module: %s", module.path);
         }
 
         fclose(fp);
